@@ -49,7 +49,7 @@ export function AnalyticsScreen({ project, workspace, demo, platformId, back }: 
   const [to, setTo] = useState(() => day())
   const [loaded, setLoaded] = useState<{ platform: string; data?: AnalyticsData; failed?: boolean }>()
   const [revision, setRevision] = useState(0)
-  const [panel, setPanel] = useState<'import' | 'manual' | 'reference' | null>(null)
+  const [panel, setPanel] = useState<'import' | 'mcp' | 'manual' | 'reference' | null>(null)
   const [notice, setNotice] = useState('')
   const [comparison, setComparison] = useState<string | null>(null)
   const [audienceSource, setAudienceSource] = useState<string | null>(null)
@@ -119,7 +119,7 @@ export function AnalyticsScreen({ project, workspace, demo, platformId, back }: 
       <summary>Как добавить данные</summary>
       <Stack gap="xs" mt="sm">
         <Text size="sm">Внесите показатели вручную или скачайте шаблон CSV и загрузите заполненный файл. Выберите площадку и проверьте данные перед сохранением.</Text>
-        <Text size="sm">Если у вас есть ИИ-помощник с MCP, он может помочь подготовить CSV из доступных ему показателей. Прямое подключение MCP внутри программы пока не настроено: помощник и приложение не обмениваются данными автоматически.</Text>
+        <Text size="sm">Если у вас есть ИИ-помощник с MCP, он может помочь подготовить CSV из доступных ему показателей. В локальной версии кнопка «Загрузить через MCP» работает с отдельно настроенным источником. MCP, подключённый к чату, можно использовать для подготовки CSV.</Text>
         <Text size="sm">Не добавляйте пароли и ключи доступа в CSV. Пример в демо не сохраняется после обновления страницы.</Text>
       </Stack>
     </details>
@@ -139,6 +139,7 @@ export function AnalyticsScreen({ project, workspace, demo, platformId, back }: 
         <Group>
           <Button onClick={() => setPanel('manual')}>Внести метрику</Button>
           <Button variant="light" onClick={() => setPanel('import')}>Импортировать CSV</Button>
+          {!demo && <Button variant="light" onClick={() => setPanel('mcp')}>Загрузить через MCP</Button>}
           <Button variant="subtle" onClick={() => download('smm-metrics-template.csv',
             csvHeader + '\r\n' + csvLine([platform, publications[0]?.externalId || publications[0]?.link || publications[0]?.id || '', metrics[0]?.name ?? 'Просмотры', 140, day(-7), day(-1), 'Пример']) + '\r\n',
             'text/csv;charset=utf-8')}>Скачать шаблон CSV</Button>
@@ -188,7 +189,8 @@ export function AnalyticsScreen({ project, workspace, demo, platformId, back }: 
       </Stack>
     </Stack></Paper>}
     <Button variant="subtle" className="launch-back" onClick={back}>К контент-плану</Button>
-    {data && panel === 'import' && <ImportDialog platform={platform} data={data} metrics={metrics} demo={demo} close={() => setPanel(null)}
+    {data && (panel === 'import' || panel === 'mcp') && <ImportDialog platform={platform} data={data} metrics={metrics} demo={demo}
+      mcp={panel === 'mcp' ? { platform: platformName, from, to } : undefined} close={() => setPanel(null)}
       save={(rows, replace) => workspace.writeMeasurements(project.id, platform, rows, replace)} done={afterSave} />}
     {data && panel === 'manual' && <ManualDialog platform={platform} data={data} metrics={metrics} close={() => setPanel(null)}
       save={(rows, replace) => workspace.writeMeasurements(project.id, platform, rows, replace)} done={afterSave} />}
@@ -224,7 +226,84 @@ function requiresReplacement(selected: Measurement[], existing: Measurement[]) {
   })
 }
 
-function ImportDialog({ platform, data, metrics, demo, close, save, done }: DialogProps & { demo: boolean }) {
+type McpPeriod = { platform: string; from: string; to: string }
+type McpSource = { id: string; label: string; platform: string }
+type McpMeasurement = { publicationId: string; metric: string; value: number; from: string; to: string; windowType: string }
+
+function McpImportSource({ period, disabled, clear, load }: {
+  period: McpPeriod; disabled: boolean; clear: () => void; load: (csv: string) => Promise<void>
+}) {
+  const [sources, setSources] = useState<McpSource[]>()
+  const [selected, setSelected] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const [sending, setSending] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        const response = await fetch('/api/mcp/sources', { signal: controller.signal })
+        if (!response.ok) throw new Error()
+        const body = await response.json() as { sources: McpSource[] }
+        if (!controller.signal.aborted) setSources(body.sources)
+      } catch {
+        if (!controller.signal.aborted) setError('Не удалось открыть источники MCP. Проверьте локальную настройку или воспользуйтесь CSV.')
+      }
+    })()
+    return () => controller.abort()
+  }, [attempt])
+
+  const matching = sources?.filter(source => source.platform === period.platform)
+  const source = matching?.find(item => item.id === selected)
+  const validPeriod = validDate(period.from) && validDate(period.to) && period.from <= period.to
+  async function fetchMeasurements() {
+    if (!source || !validPeriod || sending) return
+    clear()
+    setError('')
+    setSending(true)
+    try {
+      const response = await fetch('/api/mcp/measurements', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: source.id, from: period.from, to: period.to }),
+      })
+      if (response.status === 429) {
+        setError('Получение показателей уже выполняется. Повторите попытку через несколько секунд.')
+        return
+      }
+      if (!response.ok) throw new Error()
+      const { measurements } = await response.json() as { measurements: McpMeasurement[] }
+      const header = csvHeader + ',window_type'
+      const rows = measurements.map(row => csvLine([
+        '', row.publicationId, row.metric, row.value, row.from, row.to, 'MCP: ' + source.label, row.windowType,
+      ]))
+      await load([header, ...rows].join('\r\n'))
+    } catch {
+      setError('Источник не вернул показатели. Проверьте доступ и повторите попытку или импортируйте CSV.')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return <Stack gap="xs">
+    <Text size="sm">Площадка: {period.platform}. Период: {period.from} — {period.to}.</Text>
+    {!validPeriod && <Text size="sm">Укажите корректный период в разделе аналитики.</Text>}
+    {!sources && !error && <Text role="status">Проверяем настройки источников…</Text>}
+    {matching && !matching.length && <Text size="sm">Для этой площадки нет настроенных источников MCP. Настройте локальный источник по инструкции проекта или воспользуйтесь CSV.</Text>}
+    {!!matching?.length && <Group align="end">
+      <Select label="Источник MCP" data={matching.map(item => ({ value: item.id, label: item.label }))}
+        value={selected} onChange={value => { setSelected(value); setError(''); clear() }} disabled={disabled || sending} />
+      <Button variant="light" disabled={!source || !validPeriod || disabled} loading={sending} onClick={() => void fetchMeasurements()}>
+        Получить показатели
+      </Button>
+    </Group>}
+    {error && <Alert color="red" role="alert">{error}</Alert>}
+    {error && !sources && <Button variant="subtle" onClick={() => { setError(''); setAttempt(value => value + 1) }}>Повторить проверку</Button>}
+  </Stack>
+}
+
+function ImportDialog({ platform, data, metrics, demo, mcp, close, save, done }: DialogProps & { demo: boolean; mcp?: McpPeriod }) {
   const [rows, setRows] = useState<ImportRow[]>([])
   const [error, setError] = useState('')
   const [read, setRead] = useState(false)
@@ -261,16 +340,17 @@ function ImportDialog({ platform, data, metrics, demo, close, save, done }: Dial
     finally { setSaving(false) }
   }
 
-  return <Modal opened onClose={saving ? () => undefined : close} title="Импорт CSV" size="xl">
+  return <Modal opened onClose={saving ? () => undefined : close} title={mcp ? "Загрузка через MCP" : "Импорт CSV"} size="xl">
     <Stack>
-      {demo
-        ? <Button variant="light" disabled={saving || read} onClick={() => void load(sample(platform, data.publications))}>Загрузить пример CSV</Button>
+      {mcp
+        ? <McpImportSource period={mcp} disabled={saving || read} clear={() => { setRows([]); setLoaded(false); setError(''); setReplace(false) }} load={load} />
+        : demo ? <Button variant="light" disabled={saving || read} onClick={() => void load(sample(platform, data.publications))}>Загрузить пример CSV</Button>
         : <FileInput label="Выбрать CSV" placeholder="Выберите файл с показателями"
             description="В publication_id укажите внешний ID или ссылку; для площадки оставьте поле пустым. Дополнительный столбец window_type: calendar, age или point; без него окно определяется по датам."
             accept=".csv,text/csv" disabled={saving || read} onChange={file => { if (file) void load(file) }} />}
       {read && <Text role="status">Проверяем строки…</Text>}
       {!!rows.length && <Table.ScrollContainer minWidth={640}>
-        <Table aria-label="Предпросмотр CSV"><Table.Thead><Table.Tr>{['Выбрать', 'Строка', 'Публикация', 'Метрика', 'Статус'].map(label => <Table.Th key={label}>{label}</Table.Th>)}</Table.Tr></Table.Thead>
+        <Table aria-label={mcp ? "Предпросмотр MCP" : "Предпросмотр CSV"}><Table.Thead><Table.Tr>{['Выбрать', 'Строка', 'Публикация', 'Метрика', 'Статус'].map(label => <Table.Th key={label}>{label}</Table.Th>)}</Table.Tr></Table.Thead>
           <Table.Tbody>{rows.map(row => <Table.Tr key={row.line}>
             <Table.Td><Checkbox aria-label={'Выбрать строку ' + row.line} checked={row.chosen} disabled={saving || !row.measurement || (!!row.reference && !row.measurement.publicationId)}
               onChange={event => { const checked = event.currentTarget.checked; setRows(current => current.map(item => item.line === row.line ? { ...item, chosen: checked } : item)); setReplace(false) }} /></Table.Td>
@@ -294,7 +374,7 @@ function ImportDialog({ platform, data, metrics, demo, close, save, done }: Dial
           </Table.Tr>)}</Table.Tbody>
         </Table>
       </Table.ScrollContainer>}
-      {loaded && !rows.some(row => row.measurement) && <Text>В файле нет строк для импорта. Исправьте ошибки и загрузите его снова</Text>}
+      {loaded && !rows.some(row => row.measurement) && <Text>{mcp ? "Источник не вернул подходящих строк. Проверьте период или выберите другой источник" : "В файле нет строк для импорта. Исправьте ошибки и загрузите его снова"}</Text>}
       {duplicates && <Checkbox label="Подтвердить замену совпадающих замеров" description="Если в файле несколько строк с одним замером, сохранится последняя из выбранных." checked={replace}
         disabled={saving} onChange={event => setReplace(event.currentTarget.checked)} />}
       {error && <Alert color="red" role="alert">{error}</Alert>}

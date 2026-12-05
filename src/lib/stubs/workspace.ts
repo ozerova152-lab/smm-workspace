@@ -1,3 +1,4 @@
+import { assertMeasuredPlatformsUnchanged } from '../content-records'
 import type { Platform, PlatformDraft, Project, ProjectDraft } from '../project-records'
 import type { AnalyticsAccess, ProjectStorage } from '../project-storage'
 import { createAnalyticsActions } from './analytics'
@@ -64,8 +65,9 @@ export function createWorkspaceStub(params: URLSearchParams, projectStorage?: Pr
   let overviewAttempts = 0
   let restoreAttempts = 0
   let memoryAnalytics = emptyAnalytics()
+  let customTemplates: ContentTemplate[] = []
   const memoryAccess: AnalyticsAccess = {
-    async readWorkspace() { return structuredClone({ projects, cards, analytics: memoryAnalytics }) },
+    async readWorkspace() { return structuredClone({ projects, cards, analytics: memoryAnalytics, templates: customTemplates }) },
     async updateAnalytics(update, fail) {
       const next = update({ projects, cards, analytics: memoryAnalytics })
       if (fail) throw new Error('test metrics write')
@@ -74,7 +76,10 @@ export function createWorkspaceStub(params: URLSearchParams, projectStorage?: Pr
   }
   const access = projectStorage ?? memoryAccess
   const analytics = createAnalyticsActions(access, scenario)
-  const snapshot = async (): Promise<WorkspaceBackup> => ({ format: 'smm-workspace', version: 1, ...await access.readWorkspace() })
+  const snapshot = async (): Promise<WorkspaceBackup> => {
+    const { templates: saved = [], ...data } = await access.readWorkspace()
+    return { format: 'smm-workspace', version: 1, ...data, ...(saved.length ? { templates: saved } : {}) }
+  }
 
   async function updateProjects(update: (current: Project[]) => Project[]) {
     projects = projectStorage ? await projectStorage.update(update) : update(projects)
@@ -86,7 +91,11 @@ export function createWorkspaceStub(params: URLSearchParams, projectStorage?: Pr
 
   async function updateCards(update: (current: { projects: Project[]; cards: ContentCard[] }) => ContentCard[]) {
     if (projectStorage) ({ projects, cards } = await projectStorage.updateCards(update))
-    else cards = update({ projects, cards })
+    else {
+      const next = update({ projects, cards })
+      assertMeasuredPlatformsUnchanged(cards, next, memoryAnalytics.measurements)
+      cards = next
+    }
     return cards
   }
 
@@ -110,6 +119,7 @@ export function createWorkspaceStub(params: URLSearchParams, projectStorage?: Pr
         if (scenario === 'backup-error' && first) throw new Error('test restore failure');
         ({ projects, cards } = next)
         memoryAnalytics = next.analytics
+        customTemplates = next.templates ?? []
       }
       return backupSummary(next)
     },
@@ -125,6 +135,28 @@ export function createWorkspaceStub(params: URLSearchParams, projectStorage?: Pr
       const project: Project = { ...draft, id: crypto.randomUUID(), platforms: [] }
       await updateProjects(current => [...current, project])
       return structuredClone(project)
+    },
+    async updateProject(projectId: string, draft: ProjectDraft): Promise<Project> {
+      let updated: Project | undefined
+      await updateProjects(current => current.map(project => {
+        if (project.id !== projectId) return project
+        updated = { ...project, ...draft }
+        return updated
+      }))
+      if (!updated) throw new Error('Unknown project')
+      return structuredClone(updated)
+    },
+    async updatePlatform(projectId: string, platformId: string, draft: PlatformDraft): Promise<Platform> {
+      let updated: Platform | undefined
+      await updateProjects(current => current.map(project => project.id === projectId ? {
+        ...project, platforms: project.platforms.map(platform => {
+          if (platform.id !== platformId) return platform
+          updated = { ...platform, ...draft }
+          return updated
+        }),
+      } : project))
+      if (!updated) throw new Error('Unknown platform')
+      return structuredClone(updated)
     },
     async savePlatform(projectId: string, draft: PlatformDraft): Promise<Platform> {
       platformAttempts += 1
@@ -158,6 +190,10 @@ export function createWorkspaceStub(params: URLSearchParams, projectStorage?: Pr
       await readPlan()
       return structuredClone(cards.filter(card => card.projectId === projectId))
     },
+    async listUnfinished(projectId: string): Promise<ContentCard[]> {
+      await readPlan()
+      return structuredClone(cards.filter(card => card.projectId === projectId && !card.archived && card.status !== 'Опубликовано' && (card.kind === 'Публикация' || card.status !== 'Готово')))
+    },
     async getOverview(periodId: OverviewPeriod, projectId: string) {
       const first = ++overviewAttempts === 1
       await wait(scenario === 'overview-loading' && first ? 2000 : 220)
@@ -169,7 +205,14 @@ export function createWorkspaceStub(params: URLSearchParams, projectStorage?: Pr
       const first = ++templateAttempts === 1
       await wait(scenario === 'templates-loading' && first ? 1800 : 160)
       if (scenario === 'templates-error' && first) throw new Error('test templates read')
-      return scenario === 'templates-empty' ? [] : structuredClone(templates)
+      return scenario === 'templates-empty' ? [] : structuredClone([...templates, ...(projectStorage ? await projectStorage.listTemplates() : customTemplates)])
+    },
+    async saveTemplate(draft: Omit<ContentTemplate, 'id'>, id?: string): Promise<ContentTemplate> {
+      const template = { ...draft, id: id ?? crypto.randomUUID() }
+      if (!template.type || !template.name.trim()) throw new Error('Invalid template')
+      if (projectStorage) await projectStorage.saveTemplate(template)
+      else customTemplates = [...customTemplates.filter(item => item.id !== template.id), template]
+      return structuredClone(template)
     },
     async saveCard(projectId: string, draft: CardDraft, id?: string): Promise<ContentCard> {
       const first = ++cardAttempts === 1
@@ -193,15 +236,40 @@ export function createWorkspaceStub(params: URLSearchParams, projectStorage?: Pr
       })
       return structuredClone(next.find(item => item.id === cardId)!)
     },
-    async archivePublication(projectId: string, id: string, archived: boolean): Promise<ContentCard[]> {
+    async archiveCard(projectId: string, id: string, archived: boolean): Promise<ContentCard[]> {
       await wait(180)
       const next = await updateCards(({ cards }) => {
-        if (!cards.some(card => card.projectId === projectId && card.id === id && card.kind === 'Публикация')) {
-          throw new Error('Unknown publication')
+        const root = cards.find(card => card.projectId === projectId && card.id === id)
+        if (!root || root.archived === archived) throw new Error('Unknown card')
+        if (!archived && root.parentId && cards.some(card => card.projectId === projectId && card.id === root.parentId && card.archived)) {
+          throw new Error('Сначала восстановите родительскую карточку')
         }
-        return cards.map(card => card.projectId === projectId && (card.id === id || card.parentId === id) ? { ...card, archived } : card)
+        if (archived) {
+          const ids = new Set([id])
+          let added = true
+          while (added) {
+            added = false
+            for (const card of cards) {
+              if (card.projectId === projectId && !card.archived && card.parentId && ids.has(card.parentId) && !ids.has(card.id)) {
+                ids.add(card.id)
+                added = true
+              }
+            }
+          }
+          return cards.map(card => card.projectId === projectId && ids.has(card.id) ? { ...card, archived: true, archivedBy: id } : card)
+        }
+        // Older backups only archive publications and their immediate materials.
+        const legacy = !root.archivedBy && root.kind === 'Публикация'
+        return cards.map(card => {
+          if (card.projectId !== projectId || !(card.id === id || card.archivedBy === id || (legacy && card.archived && card.parentId === id && !card.archivedBy))) return card
+          const { archivedBy: _archivedBy, ...rest } = card
+          return { ...rest, archived: false }
+        })
       })
       return structuredClone(next.filter(card => card.projectId === projectId))
+    },
+    async archivePublication(projectId: string, id: string, archived: boolean): Promise<ContentCard[]> {
+      return this.archiveCard(projectId, id, archived)
     },
   }
 }

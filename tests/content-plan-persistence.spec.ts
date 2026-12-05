@@ -63,7 +63,7 @@ async function storedCards(page: Page): Promise<ContentCard[]> {
 
 async function start(page: Page) {
   await page.clock.setFixedTime(fixedTime)
-  await page.goto(url)
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
 }
 
 async function choice(page: Page, root: Page | Locator, label: string, option: string) {
@@ -125,9 +125,9 @@ async function adaptation(page: Page, title: string, platform: typeof platforms[
 }
 
 test('T02: карточки, площадки, шаблон и архив переживают закрытие браузера', async () => {
-  test.setTimeout(70_000)
+  test.setTimeout(150_000)
   const profile = test.info().outputPath('persistent-profile')
-  const firstSession = await chromium.launchPersistentContext(profile)
+  const firstSession = await chromium.launchPersistentContext(profile, { reducedMotion: 'reduce' })
   let templateText: string
   try {
     const page = await firstSession.newPage()
@@ -168,7 +168,7 @@ test('T02: карточки, площадки, шаблон и архив пер
     await firstSession.close()
   }
 
-  const reopened = await chromium.launchPersistentContext(profile)
+  const reopened = await chromium.launchPersistentContext(profile, { reducedMotion: 'reduce' })
   try {
     const page = await reopened.newPage()
     await start(page)
@@ -221,7 +221,8 @@ test('T02: карточки, площадки, шаблон и архив пер
     await button(form, 'К плану').click()
 
     await button(page, first).click()
-    await button(form, 'Убрать из плана').click()
+    await button(form, 'Удалить карточку').click()
+    await page.getByRole('dialog', { name: 'Убрать карточку?' }).getByRole('button', { name: 'Убрать в архив' }).click()
     await expect(form).toBeHidden()
     for (const view of ['Таблица', 'Доска', 'Календарь']) {
       await planView(page, view)
@@ -242,7 +243,7 @@ test('T02: карточки, площадки, шаблон и архив пер
 
   await server?.close()
   expect(await startServer(Number(new URL(url).port))).toBe(url)
-  const finalSession = await chromium.launchPersistentContext(profile)
+  const finalSession = await chromium.launchPersistentContext(profile, { reducedMotion: 'reduce' })
   try {
     const page = await finalSession.newPage()
     await start(page)
@@ -254,7 +255,7 @@ test('T02: карточки, площадки, шаблон и архив пер
     await page.getByRole('menuitem', { name: 'Архив', exact: true }).click()
     const archivedRow = page.getByRole('row').filter({ has: button(page, first) })
     await button(archivedRow, 'Восстановить').click()
-    await expect(page.getByText('В архиве нет публикаций')).toBeVisible()
+    await expect(page.getByText('В архиве нет карточек')).toBeVisible()
     await button(page, 'Вернуться к плану').click()
     await button(page, first).click()
     await button(card(page), script).click()

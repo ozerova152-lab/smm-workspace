@@ -1,6 +1,6 @@
 import { validProjects } from '../project-records'
 import { measurementError, measurementKey, validReferenceUrl, type AnalyticsSnapshot, type Measurement } from '../analytics'
-import { validCards, type ContentCard } from '../content-records'
+import { validCards, validTemplates, type ContentCard, type ContentTemplate } from '../content-records'
 import type { Project } from '../project-records'
 
 export type WorkspaceBackup = {
@@ -9,6 +9,7 @@ export type WorkspaceBackup = {
   projects: Project[]
   cards: ContentCard[]
   analytics: AnalyticsSnapshot
+  templates?: ContentTemplate[]
 }
 
 const invalid = () => new Error('Файл не подходит. Выберите копию SMM Workspace')
@@ -21,8 +22,9 @@ export function parseBackup(text: string): WorkspaceBackup {
   try { value = JSON.parse(text.replace(/^\uFEFF/, '')) } catch { throw invalid() }
   if (!object(value) || value.format !== 'smm-workspace' || value.version !== 1 ||
     !validProjects(value.projects) || !validCards(value.cards, value.projects)) throw invalid()
+  if (value.templates !== undefined && !validTemplates(value.templates)) throw invalid()
   assertValidAnalytics(value.analytics, value.projects, value.cards)
-  return { format: 'smm-workspace', version: 1, projects: value.projects, cards: value.cards, analytics: value.analytics }
+  return { format: 'smm-workspace', version: 1, projects: value.projects, cards: value.cards, analytics: value.analytics, ...(value.templates !== undefined ? { templates: value.templates } : {}) }
 }
 
 export function assertValidAnalytics(value: unknown, projects: Project[], plan: ContentCard[]): asserts value is AnalyticsSnapshot {

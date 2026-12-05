@@ -1,12 +1,12 @@
 import { validProjects, type Project } from './project-records'
-import { validCards, type ContentCard } from './content-records'
+import { assertMeasuredPlatformsUnchanged, validCards, validTemplates, type ContentCard, type ContentTemplate } from './content-records'
 
 import { emptyAnalytics, type AnalyticsSnapshot } from './analytics'
 import { assertValidAnalytics } from './stubs/backup'
 
 type UpdateProjects = (projects: Project[]) => Project[]
 type PlanSnapshot = { projects: Project[]; cards: ContentCard[] }
-type WorkspaceSnapshot = PlanSnapshot & { analytics: AnalyticsSnapshot }
+type WorkspaceSnapshot = PlanSnapshot & { analytics: AnalyticsSnapshot; templates?: ContentTemplate[] }
 type UpdateAnalytics = (current: WorkspaceSnapshot) => AnalyticsSnapshot
 export type AnalyticsAccess = {
   readWorkspace: () => Promise<WorkspaceSnapshot>
@@ -16,6 +16,8 @@ export type AnalyticsAccess = {
 type UpdateCards = (current: PlanSnapshot) => ContentCard[]
 
 export type ProjectStorage = AnalyticsAccess & {
+  listTemplates: () => Promise<ContentTemplate[]>
+  saveTemplate: (template: ContentTemplate) => Promise<ContentTemplate[]>
   list: () => Promise<Project[]>
   update: (update: UpdateProjects) => Promise<Project[]>
   readPlan: () => Promise<PlanSnapshot>
@@ -29,6 +31,7 @@ const storeName = 'workspace'
 const recordKey = 'projects'
 const cardsKey = 'cards'
 const analyticsKey = 'analytics'
+const templatesKey = 'templates'
 const legacyStoreName = 'projects'
 
 function upgradeDatabase(database: IDBDatabase, transaction: IDBTransaction, oldVersion: number) {
@@ -116,7 +119,8 @@ type PlanUpdate = { updateCards: UpdateCards } | { replaceWith: WorkspaceSnapsho
 function readPlan(update?: PlanUpdate) {
   return withProjects<PlanSnapshot>(update ? 'readwrite' : 'readonly', (store, projects, finish) => {
     const request = store.get(cardsKey)
-    request.onsuccess = () => finish(() => {
+    const analyticsRequest = update && 'updateCards' in update ? store.get(analyticsKey) : undefined
+    const complete = () => finish(() => {
       // Earlier workspaces have a projects record and no cards record.
       const cards: unknown = request.result === undefined ? [] : request.result
       if (!validCards(cards, projects)) throw new Error('Workspace cards are damaged')
@@ -124,16 +128,25 @@ function readPlan(update?: PlanUpdate) {
 
       const replacing = 'replaceWith' in update
       const next = replacing ? update.replaceWith : { projects, cards: update.updateCards({ projects, cards }) }
+      if (!replacing && analyticsRequest) {
+        const analytics: unknown = analyticsRequest.result ?? emptyAnalytics()
+        assertValidAnalytics(analytics, projects, cards)
+        assertMeasuredPlatformsUnchanged(cards, next.cards, analytics.measurements)
+      }
       if (!validProjects(next.projects) || !validCards(next.cards, next.projects)) throw new Error('Invalid content plan')
       if (replacing) {
         assertValidAnalytics(update.replaceWith.analytics, next.projects, next.cards)
         store.put(next.projects, recordKey)
         store.put(update.replaceWith.analytics, analyticsKey)
+        if (!validTemplates(update.replaceWith.templates ?? [])) throw new Error('Invalid templates')
+        store.put(update.replaceWith.templates ?? [], templatesKey)
       }
       const write = store.put(next.cards, cardsKey)
       if (replacing && update.fail) write.onsuccess = () => store.transaction.abort()
       return next
     })
+    if (analyticsRequest) analyticsRequest.onsuccess = complete
+    else request.onsuccess = complete
   })
 }
 
@@ -141,12 +154,15 @@ function accessAnalytics(update?: UpdateAnalytics, fail = false) {
   return withProjects<WorkspaceSnapshot>(update ? 'readwrite' : 'readonly', (store, projects, finish) => {
     const cardsRequest = store.get(cardsKey)
     const analyticsRequest = store.get(analyticsKey)
-    analyticsRequest.onsuccess = () => finish(() => {
+    const templatesRequest = store.get(templatesKey)
+    templatesRequest.onsuccess = () => finish(() => {
       const cards: unknown = cardsRequest.result === undefined ? [] : cardsRequest.result
       if (!validCards(cards, projects)) throw new Error('Workspace cards are damaged')
       const analytics: unknown = analyticsRequest.result === undefined ? emptyAnalytics() : analyticsRequest.result
       assertValidAnalytics(analytics, projects, cards)
-      const current = { projects, cards, analytics }
+      const templates: unknown = templatesRequest.result ?? []
+      if (!validTemplates(templates)) throw new Error('Workspace templates are damaged')
+      const current = { projects, cards, analytics, templates }
       if (!update) return current
       const next = update(current)
       assertValidAnalytics(next, projects, cards)
@@ -157,7 +173,23 @@ function accessAnalytics(update?: UpdateAnalytics, fail = false) {
   })
 }
 
+function accessTemplates(template?: ContentTemplate) {
+  return withProjects<ContentTemplate[]>(template ? 'readwrite' : 'readonly', (store, _projects, finish) => {
+    const request = store.get(templatesKey)
+    request.onsuccess = () => finish(() => {
+      const current: unknown = request.result ?? []
+      if (!validTemplates(current)) throw new Error('Workspace templates are damaged')
+      const next = template ? [...current.filter(item => item.id !== template.id), template] : current
+      if (!validTemplates(next)) throw new Error('Invalid template')
+      if (template) store.put(next, templatesKey)
+      return next
+    })
+  })
+}
+
 export const localProjectStorage: ProjectStorage = {
+  listTemplates: () => accessTemplates(),
+  saveTemplate: template => accessTemplates(template),
   list: () => withProjects<Project[]>('readonly', (_store, projects, finish) => finish(() => projects)),
   update: update => withProjects<Project[]>('readwrite', (store, projects, finish) => finish(() => {
     const next = update(projects)

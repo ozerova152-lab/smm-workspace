@@ -13,6 +13,8 @@ export function WorkOverview({ projects, workspace }: { projects: Project[]; wor
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [revision, setRevision] = useState(0)
   const [task, setTask] = useState<OverviewTask | null>(null)
+  const [unfinished, setUnfinished] = useState<OverviewTask[]>([])
+  const [unfinishedError, setUnfinishedError] = useState(false)
   const request = useRef<{ key: string; result: Promise<Overview> } | undefined>(undefined)
 
   useEffect(() => {
@@ -23,8 +25,12 @@ export function WorkOverview({ projects, workspace }: { projects: Project[]; wor
       data => { if (active) { setSnapshot(data); setState('ready') } },
       () => { if (active) setState('error') },
     )
+    void Promise.all(projects.filter(project => !projectId || project.id === projectId).map(async project =>
+      (await workspace.listUnfinished(project.id))
+        .map(card => ({ card, project, date: card.dueDate || card.plannedDate, reasons: [] })),
+    )).then(groups => { if (active) { setUnfinished(groups.flat()); setUnfinishedError(false) } }, () => { if (active) setUnfinishedError(true) })
     return () => { active = false }
-  }, [period, projectId, revision, workspace])
+  }, [period, projectId, revision, workspace, projects])
 
   function reload() {
     setState('loading')
@@ -76,6 +82,10 @@ export function WorkOverview({ projects, workspace }: { projects: Project[]; wor
       <TaskList title="Ближайшие публикации" empty="Нет ближайших публикаций за этот период" tasks={snapshot.upcoming} open={setTask} />
       <TaskList title="Просроченные задачи" empty="Просроченных задач за этот период нет" tasks={snapshot.overdue} open={setTask} />
     </SimpleGrid>}
+    {state === 'ready' && <>
+      {unfinishedError ? <Alert color="red" role="alert">Не удалось загрузить незавершённые задачи. <Button variant="subtle" onClick={reload}>Повторить попытку</Button></Alert> :
+        <TaskList title="Все незавершённые задачи" empty="Незавершённых задач нет" tasks={unfinished} open={setTask} />}
+    </>}
     {task && <CardEditor key={task.card.id} editor={{ id: task.card.id, draft: task.card }} project={task.project}
       related={[]} close={() => setTask(null)} closeLabel="К обзору" open={() => undefined}
       archived={false} archivePending={false} archiveError={false} save={async (draft, id) => {
@@ -96,7 +106,7 @@ function TaskList({ title, empty, tasks, open }: { title: string; empty: string;
         return <Paper key={task.card.id} withBorder p="sm">
           <Stack gap={4} align="start">
             <Button className="plan-title" variant="subtle" size="compact-sm" onClick={() => open(task)}>{task.card.title}</Button>
-            <Text size="xs" c="dimmed">{[task.project.name, platform?.name, dateFormat.format(new Date(task.date + 'T12:00:00'))].filter(Boolean).join(' · ')}</Text>
+            <Text size="xs" c="dimmed">{[task.project.name, platform?.name, task.date ? dateFormat.format(new Date(task.date + 'T12:00:00')) : ''].filter(Boolean).join(' · ')}</Text>
             {task.reasons.map(reason => <Badge key={reason} color="orange" variant="light" tt="none">{reason}</Badge>)}
             {task.card.nextStep && <Text size="sm">Следующий шаг: {task.card.nextStep}</Text>}
           </Stack>

@@ -1,4 +1,5 @@
 import { createServer } from 'vite'
+import { localMcpAnalytics } from '../server/mcp-analytics.mjs'
 
 const host = '127.0.0.1'
 const args = process.argv.slice(2)
@@ -8,7 +9,10 @@ if ((args.length && (portIndex !== 0 || args.length !== 2)) || !Number.isInteger
   console.error('Укажите порт числом от 1 до 65535: npm start -- --port 3001')
   process.exit(1)
 }
-const server = await createServer({ server: { host, port, strictPort: true } })
+const server = await createServer({
+  server: { host, port, strictPort: true },
+  plugins: [localMcpAnalytics({ host, port, configured: process.env.SMM_MCP_SOURCES })],
+})
 
 try {
   await server.listen()

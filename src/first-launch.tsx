@@ -24,6 +24,8 @@ type View = { name: 'dashboard' } | { name: 'backup' } | PlanView | { name: 'ana
 
 export function FirstLaunch() {
   const [view, setView] = useState<View>({ name: 'dashboard' })
+  const [addressNoticeOpen, setAddressNoticeOpen] = useState(true)
+  const [navigationBusy, setNavigationBusy] = useState(false)
   const previous = useRef(view.name)
   const handle = useRef<HTMLElement>(null)
   function openAnalytics(previous: PlanView, platformId?: string) {
@@ -40,7 +42,7 @@ export function FirstLaunch() {
       <SpaceScene />
       <Container component="main" size="lg" className="launch-main">
         <Stack gap="xl">
-          {!demo && window.location.hostname === '127.0.0.1' && window.location.port !== '3000' && <Alert role="status" color="orange" title="Открыт другой адрес">
+          {addressNoticeOpen && !demo && window.location.hostname === '127.0.0.1' && window.location.port !== '3000' && <Alert role="status" color="orange" title="Открыт другой адрес" withCloseButton closeButtonLabel="Закрыть сообщение" onClose={() => setAddressNoticeOpen(false)}>
             Проекты с адреса 127.0.0.1:3000 здесь автоматически не появятся. Для переноса скачайте резервную копию на прежнем адресе и восстановите её здесь. Используйте этот же адрес при следующем запуске.
           </Alert>}
           <Group gap="sm">
@@ -49,16 +51,16 @@ export function FirstLaunch() {
             {demo && <Badge variant="light">Демо</Badge>}
           </Group>
           {'project' in view && view.project && <Group component="nav" aria-label="Навигация проекта" className="project-navigation" gap="xs">
-            <Button variant="light" size="xs" onClick={() => setView({ name: 'dashboard' })}>Все проекты</Button>
-            <Button variant={view.name === 'project' ? 'filled' : 'light'} size="xs"
+            <Button variant="light" size="xs" disabled={navigationBusy} onClick={() => setView({ name: 'dashboard' })}>Все проекты</Button>
+            <Button disabled={navigationBusy} variant={view.name === 'project' ? 'filled' : 'light'} size="xs"
               onClick={() => setView({ name: 'project', project: view.project })}>Контент-план</Button>
-            <Button variant={view.name === 'platform' ? 'filled' : 'light'} size="xs"
+            <Button disabled={navigationBusy} variant={view.name === 'platform' ? 'filled' : 'light'} size="xs"
               onClick={() => setView({ name: 'platform', project: view.project! })}>Площадки</Button>
-            <Button aria-label="Перейти к аналитике" variant={view.name === 'analytics' ? 'filled' : 'light'} size="xs"
+            <Button disabled={navigationBusy} aria-label="Перейти к аналитике" variant={view.name === 'analytics' ? 'filled' : 'light'} size="xs"
               onClick={() => setView({ name: 'analytics', project: view.project!, previous: { name: 'project', project: view.project! } })}>Аналитика</Button>
           </Group>}
           {view.name !== 'dashboard' && view.name !== 'analytics' && view.name !== 'backup' && (
-            <Button variant="subtle" className="launch-back" leftSection={<ArrowLeft size={16} aria-hidden />}
+            <Button disabled={navigationBusy} variant="subtle" className="launch-back" leftSection={<ArrowLeft size={16} aria-hidden />}
               onClick={() => setView(view.name === 'calendar'
                 ? { name: 'platform', project: view.project, platform: view.platform }
                 : view.name === 'platform'
@@ -71,11 +73,11 @@ export function FirstLaunch() {
             {view.name === 'dashboard' && <Dashboard open={project => setView({ name: 'project', project })}
               openBackup={() => setView({ name: 'backup' })} />}
             {view.name === 'backup' && <BackupScreen workspace={workspace} back={() => setView({ name: 'dashboard' })} />}
-            {view.name === 'project' && <ProjectScreen project={view.project}
+            {view.name === 'project' && <ProjectScreen project={view.project} setNavigationBusy={setNavigationBusy}
               saved={project => setView({ name: 'project', project })}
               analytics={platformId => openAnalytics(view, platformId)}
               open={(project, platform) => setView({ name: 'platform', project, platform })} />}
-            {view.name === 'platform' && <PlatformScreen key={view.platform?.id ?? view.project.id} view={view}
+            {view.name === 'platform' && <PlatformScreen key={view.platform?.id ?? view.project.id} view={view} setNavigationBusy={setNavigationBusy}
               saved={platform => setView({ name: 'platform', platform, project: { ...view.project, platforms: view.project.platforms.some(item => item.id === platform.id)
                 ? view.project.platforms.map(item => item.id === platform.id ? platform : item)
                 : [...view.project.platforms, platform] } })}
@@ -148,14 +150,16 @@ function Dashboard({ open, openBackup }: { open: (project?: Project) => void; op
   )
 }
 
-function ProjectScreen({ project, saved, open, analytics }: {
+function ProjectScreen({ project, saved, open, analytics, setNavigationBusy }: {
+  setNavigationBusy: (busy: boolean) => void
   project?: Project
   saved: (project: Project) => void
   open: (project: Project, platform?: Platform) => void
   analytics: (platformId?: string) => void
 }) {
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
+  const [name, setName] = useState(project?.name ?? '')
+  const [description, setDescription] = useState(project?.description ?? '')
+  const [editing, setEditing] = useState(false)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const pending = useRef(false)
@@ -165,15 +169,17 @@ function ProjectScreen({ project, saved, open, analytics }: {
     if (pending.current) return
     if (!name.trim()) { setError('Введите название проекта'); return }
     pending.current = true
+    setNavigationBusy(true)
     setSaving(true)
     setError('')
-    try { saved(await workspace.saveProject({ name: name.trim(), description: description.trim() })) }
+    try { const draft = { name: name.trim(), description: description.trim() }; saved(project ? await workspace.updateProject(project.id, draft) : await workspace.saveProject(draft)); setEditing(false) }
     catch { setError('Не удалось сохранить проект. Повторите попытку') }
-    finally { pending.current = false; setSaving(false) }
+    finally { pending.current = false; setSaving(false); setNavigationBusy(false) }
   }
 
-  if (project) return <Stack gap="lg">
+  if (project && !editing) return <Stack gap="lg">
     <Title order={2}>{project.name}</Title>
+    <Button variant="light" className="launch-back" onClick={() => { setName(project.name); setDescription(project.description); setError(''); setEditing(true) }}>Редактировать проект</Button>
     {project.description && <Text c="dimmed">{project.description}</Text>}
     <ContentPlan key={project.id} project={project} workspace={workspace} openAnalytics={analytics} />
     <Title order={3} size="h4">Площадки</Title>
@@ -184,7 +190,7 @@ function ProjectScreen({ project, saved, open, analytics }: {
   </Stack>
 
   return <Stack gap="lg">
-    <Title order={2}>Создать проект</Title>
+    <Title order={2}>{project ? 'Редактировать проект' : 'Создать проект'}</Title>
     <Paper withBorder p="lg" component="form" onSubmit={save} noValidate>
       <Stack align="stretch">
         <TextInput label="Название" aria-label="Название" value={name} maxLength={100} required
@@ -193,7 +199,7 @@ function ProjectScreen({ project, saved, open, analytics }: {
         <Textarea label="Описание" value={description} maxLength={500} onChange={event => setDescription(event.currentTarget.value)} disabled={saving} />
         {error && error !== 'Введите название проекта' && <Alert color="red" role="alert">{error}</Alert>}
         {saving && <Text role="status">Сохраняем проект…</Text>}
-        <Button type="submit" className="launch-back" loading={saving}>Сохранить проект</Button>
+        <Group><Button type="submit" className="launch-back" loading={saving}>Сохранить проект</Button>{project && <Button variant="subtle" disabled={saving} onClick={() => { setName(project.name); setDescription(project.description); setError(''); setEditing(false) }}>Отмена</Button>}</Group>
       </Stack>
     </Paper>
   </Stack>
@@ -218,18 +224,19 @@ function formatMetricDefinitions(platform?: Platform) {
     .join('\n')
 }
 
-function PlatformScreen({ view, saved, openPlan, analytics }: {
+function PlatformScreen({ view, saved, openPlan, analytics, setNavigationBusy }: {
+  setNavigationBusy: (busy: boolean) => void
   view: Extract<View, { name: 'platform' }>
   saved: (platform: Platform) => void
   openPlan: (platform: Platform, options?: { initialCardId?: string; showTemplates?: boolean }) => void
   analytics: (platform: Platform) => void
 }) {
   const [selection, setSelection] = useState<string | null>(null)
-  const [name, setName] = useState('')
-  const [formats, setFormats] = useState('')
+  const [name, setName] = useState(view.platform?.name ?? '')
+  const [formats, setFormats] = useState(view.platform?.formats.join('\n') ?? '')
   const [metrics, setMetrics] = useState(() => formatMetricDefinitions(view.platform))
   const [editingMetrics, setEditingMetrics] = useState(false)
-  const [checklist, setChecklist] = useState('')
+  const [checklist, setChecklist] = useState(view.platform?.checklist.join('\n') ?? '')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const pending = useRef(false)
@@ -247,24 +254,25 @@ function PlatformScreen({ view, saved, openPlan, analytics }: {
   async function save(event: FormEvent) {
     event.preventDefault()
     if (pending.current) return
-    if (!view.platform && !name.trim()) { setError('Введите название площадки'); return }
+    if (!name.trim()) { setError('Введите название площадки'); return }
     const formatList = toList(formats)
-    if (!view.platform && formatList.length === 0) { setError('Добавьте свой формат'); return }
+    if (formatList.length === 0) { setError('Добавьте свой формат'); return }
     let definitions: ReturnType<typeof parseMetricDefinitions>
     try { definitions = parseMetricDefinitions(metrics) }
     catch (issue) { setError((issue as Error).message); return }
     pending.current = true
+    setNavigationBusy(true)
     setSaving(true)
     setError('')
     try {
       const platform = view.platform
-        ? await workspace.updatePlatformMetrics(view.project.id, view.platform.id, definitions)
+        ? await workspace.updatePlatform(view.project.id, view.platform.id, { name: name.trim(), formats: formatList, checklist: toList(checklist), ...definitions })
         : await workspace.savePlatform(view.project.id, { name: name.trim(), formats: formatList, checklist: toList(checklist), ...definitions })
       saved(platform)
       setEditingMetrics(false)
     }
     catch { setError('Не удалось сохранить площадку. Повторите попытку') }
-    finally { pending.current = false; setSaving(false) }
+    finally { pending.current = false; setSaving(false); setNavigationBusy(false) }
   }
 
   const platform = view.platform
@@ -278,33 +286,38 @@ function PlatformScreen({ view, saved, openPlan, analytics }: {
         {[item.name, item.unit, item.window].filter(Boolean).join(' · ')}
       </Text>)}
       {editingMetrics ? <Stack component="form" onSubmit={save}>
+        <TextInput label="Название площадки" value={name} disabled={saving} onChange={event => setName(event.currentTarget.value)} />
+        <Textarea label="Форматы" value={formats} disabled={saving} onChange={event => setFormats(event.currentTarget.value)} />
+        <Textarea label="Чек-лист" value={checklist} disabled={saving} onChange={event => setChecklist(event.currentTarget.value)} />
         <Textarea label="Метрики" description={metricInputHelp} value={metrics} disabled={saving} onChange={event => setMetrics(event.currentTarget.value)} />
         {error && <Alert color="red" role="alert">{error}</Alert>}
         <Group>
-          <Button type="submit" loading={saving}>Сохранить метрики</Button>
+          <Button type="submit" loading={saving}>Сохранить площадку</Button>
           <Button variant="subtle" disabled={saving} onClick={() => setEditingMetrics(false)}>Отмена</Button>
         </Group>
       </Stack> : <Button variant="light" onClick={() => {
-        setMetrics(formatMetricDefinitions(platform))
+        setName(platform.name); setFormats(platform.formats.join('\n')); setChecklist(platform.checklist.join('\n')); setMetrics(formatMetricDefinitions(platform))
         setError('')
         setEditingMetrics(true)
-      }}>Настроить метрики</Button>}
+      }}>Настроить метрики</Button>
+      }
+      {!editingMetrics && <Button variant="light" onClick={() => { setName(platform.name); setFormats(platform.formats.join('\n')); setChecklist(platform.checklist.join('\n')); setMetrics(formatMetricDefinitions(platform)); setError(''); setEditingMetrics(true) }}>Редактировать площадку</Button>}
       {platform.checklist.length > 0 && <Text>Чек-лист: {platform.checklist.join(', ')}</Text>}
     </Stack></Paper>
     <Group>
-      <Button rightSection={<ArrowRight size={16} aria-hidden />} onClick={() => openPlan(platform)}>Открыть контент-план</Button>
-      <Button variant="light" onClick={() => openPlan(platform, { showTemplates: true })}>Шаблоны</Button>
-      <Button variant="light" onClick={() => analytics(platform)}>Аналитика площадки</Button>
+      <Button disabled={saving} rightSection={<ArrowRight size={16} aria-hidden />} onClick={() => openPlan(platform)}>Открыть контент-план</Button>
+      <Button disabled={saving} variant="light" onClick={() => openPlan(platform, { showTemplates: true })}>Шаблоны</Button>
+      <Button disabled={saving} variant="light" onClick={() => analytics(platform)}>Аналитика площадки</Button>
     </Group>
-    <PlatformIdeas projectId={view.project.id} platformId={platform.id}
-      open={card => openPlan(platform, { initialCardId: card.id })} />
+    {!saving && <PlatformIdeas projectId={view.project.id} platformId={platform.id}
+      open={card => openPlan(platform, { initialCardId: card.id })} />}
   </Stack>
 
   return <Stack gap="lg">
     <Text c="dimmed">{view.project.name}</Text>
     <Title order={2}>Добавить площадку</Title>
     {view.project.platforms.length > 0 && <Group>
-      {view.project.platforms.map(item => <Button key={item.id} variant="light" size="xs" onClick={() => {
+      {view.project.platforms.map(item => <Button key={item.id} disabled={saving} variant="light" size="xs" onClick={() => {
         openPlan(item)
       }}>{item.name}</Button>)}
     </Group>}

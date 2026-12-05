@@ -167,7 +167,8 @@ test('контент-план синхронизирует таблицу, до�
   await page.screenshot({ path: info.outputPath('plan-calendar.png') })
 
   await page.getByRole('button', { name: 'Травы для YouTube' }).click()
-  await card.getByRole('button', { name: 'Убрать из плана' }).click()
+  await card.getByRole('button', { name: 'Удалить карточку' }).click()
+  await page.getByRole('dialog', { name: 'Убрать карточку?' }).getByRole('button', { name: 'Убрать в архив' }).click()
   await expect(page.getByRole('button', { name: 'Травы для YouTube' })).toHaveCount(0)
   await page.getByRole('tab', { name: 'Таблица' }).click()
   await expect(plan.getByRole('button', { name: 'Сценарий про травы' })).toHaveCount(0)

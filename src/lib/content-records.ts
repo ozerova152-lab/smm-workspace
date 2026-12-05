@@ -20,9 +20,13 @@ export type CardDraft = {
   link: string
   externalId?: string
   nextStep: string
+  checkedChecklist?: string[]
 }
-export type ContentCard = CardDraft & { id: string; projectId: string; archived: boolean }
-export type ContentTemplate = { id: string; name: string; body: string }
+export type ContentCard = CardDraft & { id: string; projectId: string; archived: boolean; archivedBy?: string }
+export type ContentTemplate = { id: string; name: string; body: string; type?: 'Пост' | 'Видео' | 'SEO-описание' | 'Сопроводительное письмо' }
+export function validTemplates(value: unknown): value is ContentTemplate[] {
+  return Array.isArray(value) && new Set(value.map(item => item?.id)).size === value.length && value.every(item => item && typeof item.id === 'string' && !!item.id && typeof item.name === 'string' && !!item.name.trim() && typeof item.body === 'string' && ['Пост', 'Видео', 'SEO-описание', 'Сопроводительное письмо'].includes(item.type))
+}
 export function newCard(kind: CardKind, fields: Partial<CardDraft> = {}): CardDraft {
   return { kind, title: '', body: '', status: 'Идея', format: '', audience: '', dueDate: '', plannedDate: '', publishedDate: '', link: '', nextStep: '', ...fields }
 }
@@ -48,6 +52,8 @@ export function validCards(value: unknown, projects: Project[]): value is Conten
       !['dueDate', 'plannedDate', 'publishedDate'].every(key => card[key] === '' || validDate(card[key] as string)) ||
       (card.platformId !== undefined && (typeof card.platformId !== 'string' || platformProjects.get(card.platformId) !== card.projectId)) ||
       (card.externalId !== undefined && typeof card.externalId !== 'string') ||
+      (card.archivedBy !== undefined && typeof card.archivedBy !== 'string') ||
+      (card.checkedChecklist !== undefined && (!Array.isArray(card.checkedChecklist) || !card.checkedChecklist.every((item: unknown) => typeof item === 'string'))) ||
       (card.parentId !== undefined && typeof card.parentId !== 'string')) return false
     cards.set(card.id as string, card as unknown as ContentCard)
   }
@@ -66,4 +72,21 @@ export function platformIdeas(cards: ContentCard[], platformId: string) {
     .map(card => card.parentId))
   return cards.filter(card => card.kind === 'Идея' && !card.archived &&
     (card.platformId === platformId || linkedIdeas.has(card.id)))
+}
+
+export const measuredPlatformChangeMessage = 'У публикации уже есть аналитика. Чтобы сохранить связь с данными, создайте отдельную адаптацию для другой площадки.'
+
+export function assertMeasuredPlatformsUnchanged(
+  previous: ContentCard[], next: ContentCard[], measurements: readonly { publicationId: string; platformId: string }[],
+) {
+  for (const card of previous) {
+    if (card.kind !== 'Публикация') continue
+    const cardMeasurements = measurements.filter(item => item.publicationId === card.id)
+    if (!cardMeasurements.length) continue
+    const updated = next.find(item => item.id === card.id && item.projectId === card.projectId)
+    if (updated && updated.kind !== 'Публикация') throw new Error(measuredPlatformChangeMessage)
+    if (!updated || updated.platformId === card.platformId) continue
+    const isReturnToMeasurements = cardMeasurements.every(item => item.platformId === updated.platformId)
+    if (!isReturnToMeasurements) throw new Error(measuredPlatformChangeMessage)
+  }
 }

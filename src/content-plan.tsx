@@ -1,5 +1,6 @@
+import { measuredPlatformChangeMessage } from './lib/content-records'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Alert, Badge, Box, Button, Drawer, Group, List as MantineList, Loader, Menu, Modal, Paper, ScrollArea, Select, SimpleGrid, Stack, Table, Tabs, Text, Textarea, TextInput, Title } from '@mantine/core'
+import { Alert, Badge, Box, Button, Checkbox, Drawer, Group, Loader, Menu, Modal, Paper, ScrollArea, Select, SimpleGrid, Stack, Table, Tabs, Text, Textarea, TextInput, Title } from '@mantine/core'
 import { CalendarDays, ChevronLeft, ChevronRight, Columns3, List, Plus } from 'lucide-react'
 import { CardAnalytics } from './analytics-screen'
 import { StrategyDialog } from './strategy-dialog'
@@ -54,8 +55,21 @@ export function ContentPlan({ project, workspace, initialPlatformId, initialCard
 
   const platformName = (id?: string) => project.platforms.find(platform => platform.id === id)?.name ?? '—'
   const linkedIdeaIds = platformId ? new Set(platformIdeas(cards, platformId).map(card => card.id)) : new Set<string>()
+  if (archived && platformId) {
+    const archivedCards = new Map(cards.filter(card => card.archived).map(card => [card.id, card]))
+    for (const card of archivedCards.values()) {
+      if (card.platformId !== platformId) continue
+      let parentId = card.parentId
+      while (parentId && !linkedIdeaIds.has(parentId)) {
+        const parent = archivedCards.get(parentId)
+        if (!parent) break
+        linkedIdeaIds.add(parentId)
+        parentId = parent.parentId
+      }
+    }
+  }
   const filtered = cards.filter(card => card.archived === archived &&
-    (!archived || card.kind === 'Публикация') &&
+    (!archived || !card.parentId || !cards.some(parent => parent.id === card.parentId && parent.archived)) &&
     (!platformId || card.platformId === platformId || linkedIdeaIds.has(card.id)) &&
     (!kind || card.kind === kind))
   const sorted = [...filtered].sort((a, b) => (a.plannedDate || a.dueDate || '9999').localeCompare(b.plannedDate || b.dueDate || '9999'))
@@ -64,7 +78,7 @@ export function ContentPlan({ project, workspace, initialPlatformId, initialCard
     setArchiveError(false)
     setArchivePending(true)
     try {
-      setCards(await workspace.archivePublication(project.id, card.id, !card.archived))
+      setCards(await workspace.archiveCard(project.id, card.id, !card.archived))
       setEditor(null)
     } catch { setArchiveError(true) }
     finally { setArchivePending(false) }
@@ -98,12 +112,14 @@ export function ContentPlan({ project, workspace, initialPlatformId, initialCard
             <Menu.Item onClick={() => setStrategyOpen(true)}>Стратегия</Menu.Item>
             <Menu.Item onClick={() => openAnalytics(platformId || undefined)}>Аналитика</Menu.Item>
             <Menu.Item onClick={() => setTemplateOpen(true)}>Выбрать шаблон</Menu.Item>
-            <Menu.Item onClick={() => { setArchived(true); setKind('') }}>Архив</Menu.Item>
+            <Menu.Item onClick={() => { setArchived(true); setKind(''); setPlatformId('') }}>Архив</Menu.Item>
           </Menu.Dropdown>
         </Menu>
+        <Button variant="light" disabled={!project.platforms.length} onClick={() => setEditor({ draft: newCard('Публикация', { platformId: platformId || undefined }) })}>Добавить публикацию</Button>
         <Button leftSection={<Plus size={16} aria-hidden />} onClick={() => setEditor({ draft: newCard('Идея', { platformId: platformId || undefined }) })}>Добавить идею</Button>
       </Group>}
     </Group>
+    {load === 'ready' && !project.platforms.length && <Text c="dimmed">Чтобы добавить публикацию, сначала добавьте площадку в проект.</Text>}
     {load === 'loading' && <Group role="status"><Loader size="sm" /><Text>Загружаем план…</Text></Group>}
     {load === 'error' && <Alert role="alert" color="red"><Stack align="start">
       <Text>Не удалось открыть план. Повторите попытку</Text>
@@ -119,7 +135,7 @@ export function ContentPlan({ project, workspace, initialPlatformId, initialCard
           {archived && <Button variant="subtle" onClick={() => { setArchived(false); setKind('') }}>Вернуться к плану</Button>}
         </Group>
         {archived
-          ? <Title order={3} size="h4">Архив публикаций</Title>
+          ? <Title order={3} size="h4">Архив карточек</Title>
           : <Tabs value={view} onChange={value => { if (value === 'table' || value === 'board' || value === 'calendar') setView(value) }}>
             <Tabs.List>
               <Tabs.Tab value="table" leftSection={<List size={15} aria-hidden />}>Таблица</Tabs.Tab>
@@ -162,7 +178,7 @@ export function ContentPlan({ project, workspace, initialPlatformId, initialCard
             </Paper>)}
           </SimpleGrid>
         </ScrollArea>}
-        {visible.length === 0 && <Text c="dimmed">{archived ? 'В архиве нет публикаций' : 'В этом виде пока нет карточек. Добавьте идею или измените фильтры'}</Text>}
+        {visible.length === 0 && <Text c="dimmed">{archived ? 'В архиве нет карточек' : 'В этом виде пока нет карточек. Добавьте идею или измените фильтры'}</Text>}
       </Stack>
     </Paper>}
     {load === 'ready' && templateOpen && <TemplatePicker workspace={workspace} close={() => setTemplateOpen(false)} select={template => {
@@ -179,7 +195,8 @@ export function ContentPlan({ project, workspace, initialPlatformId, initialCard
         open: activeCard.status === 'Опубликовано' && !activeCard.archived ? () => openAnalytics(activeCard.platformId) : undefined,
       } : undefined}
       archiveError={archiveError} archivePending={archivePending} archived={activeCard?.archived ?? false}
-      archive={activeCard?.kind === 'Публикация' ? () => void toggleArchive(activeCard) : undefined}
+      archive={activeCard ? () => void toggleArchive(activeCard) : undefined}
+      relatedCount={activeCard ? cards.filter(card => card.parentId === activeCard.id && !card.archived).length : 0}
       addChild={activeCard && !activeCard.archived ? kind => {
         setEditor({ draft: newCard(kind, { parentId: activeCard.id, platformId: activeCard.platformId || platformId || undefined, audience: activeCard.audience, title: kind === 'Публикация' ? activeCard.title : '', body: kind === 'Публикация' ? activeCard.body : '' }) })
       } : undefined} />}
@@ -234,6 +251,10 @@ function TemplatePicker({ workspace, close, select }: { workspace: Workspace; cl
   const [templates, setTemplates] = useState<ContentTemplate[]>([])
   const [state, setState] = useState<'loading' | 'error' | 'ready'>('loading')
   const [attempt, setAttempt] = useState(0)
+  const [editing, setEditing] = useState<ContentTemplate | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
+  const pending = useRef(false)
   const request = useRef<{ attempt: number; data: Promise<ContentTemplate[]> } | undefined>(undefined)
   useEffect(() => {
     let active = true
@@ -244,7 +265,7 @@ function TemplatePicker({ workspace, close, select }: { workspace: Workspace; cl
     )
     return () => { active = false }
   }, [attempt, workspace])
-  return <Modal opened onClose={close} title="Шаблоны">
+  return <Modal opened onClose={() => { if (!pending.current) close() }} closeOnEscape={!saving} closeOnClickOutside={!saving} withCloseButton={!saving} title="Шаблоны">
     <Stack>
       {state === 'loading' && <Text role="status">Загружаем шаблоны…</Text>}
       {state === 'error' && <Alert role="alert" color="red"><Stack align="start">
@@ -253,17 +274,36 @@ function TemplatePicker({ workspace, close, select }: { workspace: Workspace; cl
       </Stack></Alert>}
       {state === 'ready' && (templates.length ? templates.map(template => <Paper key={template.id} withBorder p="sm">
         <Stack gap="xs" align="start"><Text fw={600}>{template.name}</Text><Text size="sm" c="dimmed" style={{ whiteSpace: 'pre-line' }}>{template.body}</Text>
-          <Button variant="light" onClick={() => select(template)}>Использовать шаблон</Button></Stack>
+          <Group><Button variant="light" disabled={saving} onClick={() => select(template)}>Использовать шаблон</Button>
+          {template.type && <Button variant="subtle" disabled={saving} onClick={() => setEditing(template)}>Редактировать</Button>}</Group></Stack>
       </Paper>) : <Text c="dimmed">По этим фильтрам шаблонов нет</Text>)}
-      <Button variant="subtle" onClick={close}>Назад</Button>
+      {state === 'ready' && !editing && <Button variant="light" onClick={() => { setSaveError(''); setEditing({ id: '', name: '', body: '', type: 'Пост' }) }}>Создать шаблон</Button>}
+      {editing && <Stack component="form" onSubmit={event => {
+        event.preventDefault()
+        if (pending.current) return
+        if (!editing.name.trim() || !editing.type) { setSaveError('Укажите название и тип шаблона'); return }
+        pending.current = true
+        setSaving(true); setSaveError('')
+        void workspace.saveTemplate({ name: editing.name.trim(), body: editing.body, type: editing.type }, editing.id || undefined).then(() => {
+          setEditing(null); setState('loading'); setAttempt(current => current + 1)
+        }, () => setSaveError('Не удалось сохранить шаблон. Повторите попытку')).finally(() => { pending.current = false; setSaving(false) })
+      }}>
+        <Select label="Тип шаблона" data={['Пост', 'Видео', 'SEO-описание', 'Сопроводительное письмо']} value={editing.type} allowDeselect={false} disabled={saving} onChange={value => setEditing({ ...editing, type: value as ContentTemplate['type'] })} />
+        <TextInput label="Название шаблона" value={editing.name} disabled={saving} onChange={event => setEditing({ ...editing, name: event.currentTarget.value })} />
+        <Textarea label="Текст шаблона" value={editing.body} disabled={saving} onChange={event => setEditing({ ...editing, body: event.currentTarget.value })} />
+        {saveError && <Alert role="alert" color="red">{saveError}</Alert>}
+        <Group><Button type="submit" loading={saving}>Сохранить шаблон</Button><Button variant="subtle" disabled={saving} onClick={() => setEditing(null)}>Отмена</Button></Group>
+      </Stack>}
+      <Button variant="subtle" disabled={saving} onClick={close}>Назад</Button>
     </Stack>
   </Modal>
 }
 
-export function CardEditor({ editor, project, related, close, closeLabel = 'К плану', save, open, addChild, archive, archived, archivePending, archiveError, analytics }: {
+export function CardEditor({ editor, project, related, relatedCount = 0, close, closeLabel = 'К плану', save, open, addChild, archive, archived, archivePending, archiveError, analytics }: {
   editor: Editor
   project: Project
   related: ContentCard[]
+  relatedCount?: number
   close: () => void
   closeLabel?: string
   save: (draft: CardDraft, id?: string) => Promise<void>
@@ -279,12 +319,16 @@ export function CardEditor({ editor, project, related, close, closeLabel = 'К �
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [linkMaterial, setLinkMaterial] = useState(false)
+  const [confirmArchive, setConfirmArchive] = useState(false)
   const pending = useRef(false)
   const isIdea = draft.kind === 'Идея'
   const isPublication = draft.kind === 'Публикация'
   const busy = saving || archivePending
   const disabled = busy || archived
   const platform = project.platforms.find(item => item.id === draft.platformId)
+  const formats = platform?.formats ?? []
+  const historicalFormat = editor.id && editor.draft.platformId === draft.platformId ? editor.draft.format : ''
+  const formatOptions = historicalFormat && !formats.includes(historicalFormat) ? [...formats, historicalFormat] : formats
   const update = <K extends keyof CardDraft,>(key: K, value: CardDraft[K]) => setDraft(current => ({ ...current, [key]: value }))
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -296,22 +340,22 @@ export function CardEditor({ editor, project, related, close, closeLabel = 'К �
     setSaving(true)
     setError('')
     try { await save({ ...draft, title: draft.title.trim() }, editor.id) }
-    catch { setError('Не удалось сохранить карточку. Введённые данные остались в форме') }
+    catch (cause) { setError(cause instanceof Error && cause.message === measuredPlatformChangeMessage ? measuredPlatformChangeMessage : 'Не удалось сохранить карточку. Введённые данные остались в форме') }
     finally { pending.current = false; setSaving(false) }
   }
-  return <Drawer opened onClose={busy ? () => undefined : close} closeOnEscape={!busy} closeOnClickOutside={!busy} title="Карточка" position="right" size="lg">
+  return <><Drawer opened onClose={busy ? () => undefined : close} closeOnEscape={!busy} closeOnClickOutside={!busy} title="Карточка" position="right" size="lg">
     <Box component="form" onSubmit={submit} noValidate>
       <Stack gap="sm">
         <Group><Badge variant="light">{draft.kind}</Badge>{archived && <Badge color="gray">В архиве</Badge>}</Group>
         <TextInput label="Заголовок" aria-label="Заголовок" required value={draft.title} disabled={disabled} onChange={event => update('title', event.currentTarget.value)} />
         {(isIdea || isPublication) && <Group grow align="start">
           <Select label="Площадка" data={project.platforms.map(platform => ({ value: platform.id, label: platform.name }))} value={draft.platformId ?? null}
-            disabled={disabled} onChange={value => setDraft(current => ({ ...current, platformId: value ?? undefined, format: '' }))} />
-          {isPublication && <Select label="Формат" data={platform?.formats ?? []} value={draft.format || null} disabled={disabled || !draft.platformId} onChange={value => update('format', value ?? '')} />}
+            disabled={disabled} onChange={value => setDraft(current => ({ ...current, platformId: value ?? undefined, format: '', checkedChecklist: [] }))} />
+          {isPublication && <Select label="Формат" data={formatOptions} value={draft.format || null} disabled={disabled || !draft.platformId} onChange={value => update('format', value ?? '')} />}
         </Group>}
         {isPublication && platform && platform.checklist.length > 0 && <Stack gap={4}>
           <Text fw={600} size="sm">Чек-лист площадки</Text>
-          <MantineList size="sm">{platform.checklist.map(item => <MantineList.Item key={item}>{item}</MantineList.Item>)}</MantineList>
+          {platform.checklist.map(item => <Checkbox key={item} label={item} disabled={disabled} checked={(draft.checkedChecklist ?? []).includes(item)} onChange={event => update('checkedChecklist', event.currentTarget.checked ? [...(draft.checkedChecklist ?? []), item] : (draft.checkedChecklist ?? []).filter(value => value !== item))} />)}
         </Stack>}
         <Select label="Статус" data={[...cardStatuses]} value={draft.status} allowDeselect={false} disabled={disabled} onChange={value => {
           const status = cardStatuses.find(item => item === value)
@@ -339,7 +383,7 @@ export function CardEditor({ editor, project, related, close, closeLabel = 'К �
           {!archived && <Button type="submit" loading={saving} disabled={archivePending}>Сохранить карточку</Button>}
           {addChild && isIdea && <Button variant="light" disabled={disabled || !project.platforms.length} onClick={() => addChild('Публикация')}>Добавить адаптацию</Button>}
           {addChild && isPublication && <Button variant="light" disabled={disabled} onClick={() => setLinkMaterial(!linkMaterial)}>Связать материал</Button>}
-          {archive && <Button variant="subtle" color={archived ? 'blue' : 'orange'} loading={archivePending} disabled={saving} onClick={archive}>{archived ? 'Восстановить' : 'Убрать из плана'}</Button>}
+          {archive && <Button variant="subtle" color={archived ? 'blue' : 'orange'} loading={archivePending} disabled={saving} onClick={() => archived ? archive() : setConfirmArchive(true)}>{archived ? 'Восстановить' : 'Удалить карточку'}</Button>}
           {analytics?.open && <Button variant="light" disabled={busy} onClick={analytics.open}>Открыть аналитику</Button>}
           <Button variant="subtle" disabled={busy} onClick={close}>{closeLabel}</Button>
         </Group>
@@ -347,4 +391,11 @@ export function CardEditor({ editor, project, related, close, closeLabel = 'К �
       </Stack>
     </Box>
   </Drawer>
+  <Modal opened={confirmArchive} onClose={() => setConfirmArchive(false)} title="Убрать карточку?" centered>
+    <Stack>
+      <Text>Карточка будет перемещена в архив. Её можно восстановить.</Text>
+      {relatedCount > 0 && <Text>Связанные активные карточки тоже будут убраны в архив. Данные аналитики сохранятся.</Text>}
+      <Group><Button color="orange" onClick={() => { setConfirmArchive(false); archive?.() }}>Убрать в архив</Button><Button variant="subtle" onClick={() => setConfirmArchive(false)}>Отмена</Button></Group>
+    </Stack>
+  </Modal></>
 }
