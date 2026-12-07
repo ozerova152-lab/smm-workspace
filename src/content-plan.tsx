@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Alert, Badge, Box, Button, Checkbox, Drawer, Group, Loader, Menu, Modal, Paper, ScrollArea, Select, SimpleGrid, Stack, Table, Tabs, Text, Textarea, TextInput, Title } from '@mantine/core'
 import { CalendarDays, ChevronLeft, ChevronRight, Columns3, List, Plus } from 'lucide-react'
 import { CardAnalytics } from './analytics-screen'
+import { ProjectPriorities } from './priority-tasks'
 import { StrategyDialog } from './strategy-dialog'
 import { platformIdeas } from './lib/content-records'
 import { cardStatuses, materialKinds, newCard, type CardDraft, type ContentCard, type ContentTemplate, type Project, type createWorkspaceStub } from './lib/stubs/workspace'
@@ -125,6 +126,7 @@ export function ContentPlan({ project, workspace, initialPlatformId, initialCard
       <Text>Не удалось открыть план. Повторите попытку</Text>
       <Button variant="light" onClick={() => { setLoad('loading'); setRetry(retry + 1) }}>Повторить попытку</Button>
     </Stack></Alert>}
+    {load === 'ready' && !archived && <ProjectPriorities project={project} cards={cards.filter(card => !platformId || card.platformId === platformId || linkedIdeaIds.has(card.id))} onOpen={selectCard} />}
     {load === 'ready' && <Paper withBorder p="md" className="content-plan-panel">
       <Stack gap="md">
         <Group justify="space-between" align="end">

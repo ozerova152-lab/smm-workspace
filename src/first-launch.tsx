@@ -8,6 +8,7 @@ import { platformIdeas, type ContentCard } from './lib/content-records'
 import { SpaceScene } from './space-scene'
 import { ContentPlan } from './content-plan'
 import { WorkOverview } from './work-overview'
+import { DashboardPriorities } from './priority-tasks'
 import { AnalyticsScreen } from './analytics-screen'
 import { BackupScreen } from './backup-screen'
 
@@ -19,7 +20,7 @@ if (publicDemo) {
 }
 const demo = params.get('mode') === 'demo'
 const workspace = createWorkspace(params)
-type PlanView = { name: 'project'; project?: Project } | { name: 'platform'; project: Project; platform?: Platform } | { name: 'calendar'; project: Project; platform: Platform; initialCardId?: string; showTemplates?: boolean }
+type PlanView = { name: 'project'; project?: Project; initialCardId?: string } | { name: 'platform'; project: Project; platform?: Platform } | { name: 'calendar'; project: Project; platform: Platform; initialCardId?: string; showTemplates?: boolean }
 type View = { name: 'dashboard' } | { name: 'backup' } | PlanView | { name: 'analytics'; project: Project; platformId?: string; previous: PlanView }
 
 export function FirstLaunch() {
@@ -70,10 +71,10 @@ export function FirstLaunch() {
             </Button>
           )}
           <section tabIndex={-1} ref={handle} className="launch-content">
-            {view.name === 'dashboard' && <Dashboard open={project => setView({ name: 'project', project })}
+            {view.name === 'dashboard' && <Dashboard open={(project, initialCardId) => setView({ name: 'project', project, initialCardId })}
               openBackup={() => setView({ name: 'backup' })} />}
             {view.name === 'backup' && <BackupScreen workspace={workspace} back={() => setView({ name: 'dashboard' })} />}
-            {view.name === 'project' && <ProjectScreen project={view.project} setNavigationBusy={setNavigationBusy}
+            {view.name === 'project' && <ProjectScreen project={view.project} initialCardId={view.initialCardId} setNavigationBusy={setNavigationBusy}
               saved={project => setView({ name: 'project', project })}
               analytics={platformId => openAnalytics(view, platformId)}
               open={(project, platform) => setView({ name: 'platform', project, platform })} />}
@@ -93,7 +94,7 @@ export function FirstLaunch() {
   )
 }
 
-function Dashboard({ open, openBackup }: { open: (project?: Project) => void; openBackup: () => void }) {
+function Dashboard({ open, openBackup }: { open: (project?: Project, initialCardId?: string) => void; openBackup: () => void }) {
   const [projects, setProjects] = useState<Project[]>([])
   const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading')
   const [attempt, setAttempt] = useState(0)
@@ -127,6 +128,7 @@ function Dashboard({ open, openBackup }: { open: (project?: Project) => void; op
         <Stack align="start"><Text>Не удалось открыть проекты. Повторите попытку</Text>
           <Button variant="light" onClick={() => { setStatus('loading'); setAttempt(attempt + 1) }}>Повторить попытку</Button></Stack>
       </Alert>}
+      {status === 'ready' && projects.length > 0 && <DashboardPriorities projects={projects} workspace={workspace} onOpen={(project, id) => open(project, id)} />}
       {status === 'ready' && (projects.length === 0
         ? <Paper withBorder p="xl">
           <Title order={3} size="h4">Добавьте первый проект</Title>
@@ -150,7 +152,8 @@ function Dashboard({ open, openBackup }: { open: (project?: Project) => void; op
   )
 }
 
-function ProjectScreen({ project, saved, open, analytics, setNavigationBusy }: {
+function ProjectScreen({ project, initialCardId, saved, open, analytics, setNavigationBusy }: {
+  initialCardId?: string
   setNavigationBusy: (busy: boolean) => void
   project?: Project
   saved: (project: Project) => void
@@ -181,7 +184,7 @@ function ProjectScreen({ project, saved, open, analytics, setNavigationBusy }: {
     <Title order={2}>{project.name}</Title>
     <Button variant="light" className="launch-back" onClick={() => { setName(project.name); setDescription(project.description); setError(''); setEditing(true) }}>Редактировать проект</Button>
     {project.description && <Text c="dimmed">{project.description}</Text>}
-    <ContentPlan key={project.id} project={project} workspace={workspace} openAnalytics={analytics} />
+    <ContentPlan key={project.id} project={project} workspace={workspace} initialCardId={initialCardId} openAnalytics={analytics} />
     <Title order={3} size="h4">Площадки</Title>
     <Stack align="start">
       {project.platforms.map(platform => <Button variant="light" key={platform.id} onClick={() => open(project, platform)}>{platform.name}</Button>)}
